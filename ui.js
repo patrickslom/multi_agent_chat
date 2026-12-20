@@ -61,6 +61,40 @@ dialog.addEventListener("close", () => {
   if ($("#toast")) document.body.append($("#toast"));
   $("header").after($("#alerts"));
 });
+const phases = {
+  Proposal: "Investigation",
+  Confidence: "Scoring",
+  Execution: "Execution",
+};
+function modelFields(name) {
+  const info = state.catalog?.[name] || {};
+  return `<details class="model-settings"><summary>${esc(name)} models &amp; effort</summary>
+    <datalist id="models-${esc(name)}">${(info.models || []).map((m) => `<option value="${esc(m)}"></option>`).join("")}</datalist>
+    ${Object.entries(phases)
+      .map(([phase, title]) => {
+        const current = state.settings.profiles?.[name]?.[phase] || {};
+        return `<fieldset><legend>${title}</legend>
+        <label>Model<input name="${name}-${phase}" list="models-${name}" maxlength="100" autocomplete="off" value="${esc(current.model)}" placeholder="${esc(info.default || "CLI default")}"></label>
+        <label>Effort<select name="${name}-${phase}-effort"><option value="">Default</option>${(info.efforts || []).map((e) => `<option ${e === current.effort ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></label></fieldset>`;
+      })
+      .join("")}</details>`;
+}
+function profiles(f) {
+  return Object.fromEntries(
+    state.names.map((n) => [
+      n,
+      Object.fromEntries(
+        Object.keys(phases).map((p) => [
+          p,
+          {
+            model: f.get(n + "-" + p).trim(),
+            effort: f.get(n + "-" + p + "-effort"),
+          },
+        ]),
+      ),
+    ]),
+  );
+}
 function preferences() {
   const s = state.settings;
   show(
@@ -68,6 +102,9 @@ function preferences() {
     `<label>Prior rounds per request (0–20)<input type="number" required min="0" max="20" name="depth" value="${s.depth}"></label>
   <label>Persistent preferences<textarea name="preferences" maxlength="1500">${esc(s.preferences)}</textarea></label>
   <h3>Agents</h3>${state.names.map((n) => `<label class="check"><input type="checkbox" name="enabled" value="${esc(n)}" ${s.enabled.includes(n) ? "checked" : ""}>${esc(n)}</label>`).join("")}
+  <h3>Model preferences</h3><p>Leave blank for CLI defaults. Choose a suggestion or enter a model ID. For faster scoring, try low effort. Available effort levels depend on the model.</p>
+  ${btn("quick-score", "Set all scoring effort to low")}
+  ${state.names.map(modelFields).join("")}
   <h3>Decision memory</h3><p>The last ten overrides guide future proposals and confidence scores across conversations. Forgetting removes them from future prompts. History stays intact.</p>
   ${s.memory.length ? btn("forget", "Forget all", "all") : ""}
   ${s.memory.map((m) => `<details><summary>${esc(m.request.slice(0, 60))}</summary><p>Winner · ${esc(m.winner)}</p><p>Chosen · ${esc(m.chosen)}</p><p>${esc(m.reason)}</p>${btn("forget", "Forget", m.id)}</details>`).join("")}`,
@@ -76,6 +113,7 @@ function preferences() {
         depth: f.get("depth"),
         preferences: f.get("preferences"),
         enabled: f.getAll("enabled"),
+        profiles: profiles(f),
       }),
   );
 }
@@ -90,6 +128,39 @@ function matrix(r) {
     <tbody>${rows.map((a) => `<tr><th scope="row">${esc(a.name)}</th>${a.ratings.map((x) => `<td>${pct(x.score)}</td>`).join("")}</tr>`).join("")}</tbody>
     ${r.averages?.length ? `<tfoot><tr><th scope="row">Average</th>${r.averages.map((n) => `<td>${pct(n)}</td>`).join("")}</tr></tfoot>` : ""}</table></div>
     ${rows.map((a) => `<h3>${esc(a.name)}’s assessment</h3>${a.ratings.map((x) => `<p><b>${esc(x.name)} · ${pct(x.score)}</b> &nbsp;${esc(x.reason)}</p>`).join("")}`).join("")}</details>`;
+}
+let clockOffset = 0;
+function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60
+    ? s + "s"
+    : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+}
+function duration(a) {
+  if (!a.start) return "";
+  if (a.end) return elapsed(a.end - a.start);
+  if (a.status !== "Running") return "—";
+  return `<time data-start="${Number(a.start)}">${elapsed(Date.now() + clockOffset - a.start)}</time>`;
+}
+setInterval(() => {
+  for (const t of document.querySelectorAll("time[data-start]")) {
+    const value = elapsed(Date.now() + clockOffset - Number(t.dataset.start));
+    if (t.textContent !== value) t.textContent = value;
+  }
+}, 250);
+function modelName(a) {
+  if (a.model) return esc(a.model);
+  if (a.profile?.model) return esc(a.profile.model) + " · requested";
+  if (a.profile?.defaultModel)
+    return esc(a.profile.defaultModel) + " · default";
+  return a.profile ? "CLI default" : "Model unrecorded";
+}
+function metrics(a) {
+  return `<div class="metrics"><span>${modelName(a)}${a.profile?.effort ? " · " + esc(a.profile.effort) : ""}</span><b>${duration(a)}</b></div>`;
+}
+function activity(r, a) {
+  return `<details class="activity" id="log-${r.id}-${r.calls.indexOf(a)}"><summary>${phases[a.phase] || a.phase} · ${a.status} · ${duration(a)}</summary>
+    ${metrics(a)}${a.log.map((l) => `<p class="${l.alert ? "risk" : ""}"><small>${new Date(l.time).toLocaleTimeString()} · +${elapsed(l.time - a.start)}</small><br>${esc(l.text)}</p>`).join("")}</details>`;
 }
 function card(r) {
   const review = r.status === "Review",
@@ -121,31 +192,32 @@ function card(r) {
               : a.status
             : "";
       const first = a.name === primary;
+      const scoring = r.calls.find(
+        (c) => c.name === a.name && c.phase === "Confidence",
+      );
       return `<section class="plan ${won ? "won" : ""} ${chosen ? "chosen" : ""}">
     <div class="plan-head"><b>${esc(a.name)}</b>${label ? `<span>${label}</span>` : ""}</div>
+    ${metrics(a)}
     ${complete ? `<div class="answer">${esc(a.answer)}</div>` : progress(a)}
     <div class="plan-foot">
+    ${activity(r, a)}
+    ${scoring ? `${scoring.status === "Running" || scoring.status === "Blocked" ? `<b>Scoring</b>${metrics(scoring)}${progress(scoring)}` : ""}${activity(r, scoring)}` : ""}
     ${score != null ? `<div class="confidence"><strong>${pct(score)}</strong> confidence</div>` : ""}
     ${review && complete ? btn(first ? "approve" : "select", first ? "Green Light" : "Choose " + a.name, r.id + "/" + a.name, first ? "primary" : "alternative") : ""}
     </div></section>`;
     })
     .join("");
-  const logs = r.calls
-    .map((a, i) =>
-      a.log.length
-        ? `<details id="log-${r.id}-${i}"><summary>${esc(a.name)} · ${a.phase} · ${a.status}</summary>${a.log.map((l) => `<p class="${l.alert ? "risk" : ""}">${time(l.time)} · ${esc(l.text)}</p>`).join("")}</details>`
-        : "",
-    )
-    .join("");
   const other = r.calls
-    .filter((a) => a.phase !== "Proposal" && !a.ratings)
+    .filter((a) => a.phase !== "Proposal" && a.phase !== "Confidence")
     .map((a) => {
       const header = `<div class="row"><b>${esc(a.name)} · ${a.phase} ${a.vote ? "→ " + esc(a.vote) : ""}</b><span class="tag ${a.status}">${a.status}</span></div>`;
       const text = a.answer ? `<div class="answer">${esc(a.answer)}</div>` : "";
       return (
         header +
+        metrics(a) +
         (["Running", "Blocked"].includes(a.status) ? progress(a) : "") +
-        (a.phase === "Confidence" ? "" : text)
+        text +
+        activity(r, a)
       );
     })
     .join("");
@@ -157,7 +229,6 @@ function card(r) {
   ${r.error ? `<p class="risk">${esc(r.error)}</p>` : ""}
   ${matrix(r)}
   ${other}
-  ${logs ? `<details id="group-${r.id}"><summary>Agent activity</summary>${logs}</details>` : ""}
   <div class="actions">${review ? (r.calls.some((a) => a.status === "Blocked") ? btn("retry", "Retry round", r.id) : "") + btn("revise", "Request revision", r.id) + btn("reject", "Reject", r.id) : active ? btn("cancel", "Cancel", r.id) : ["Blocked", "Cancelled"].includes(r.status) ? btn("retry", r.selected ? "Retry execution" : "Retry round", r.id) : ""}</div></article>`;
 }
 function renderAlerts() {
@@ -221,6 +292,7 @@ async function refresh() {
   ).json();
   if (n !== seq) return;
   state = s;
+  if (s.serverTime) clockOffset = s.serverTime - Date.now();
   $("#auth").hidden = !!s.user;
   $("#app").hidden = !s.user;
   sessionStorage.chat = chat;
@@ -316,6 +388,19 @@ document.addEventListener("click", async (e) => {
     }
     if (act === "close") return dialog.close();
     if (act === "settings") return preferences();
+    if (act === "quick-score") {
+      for (const select of form.querySelectorAll(
+        'select[name$="-Confidence-effort"]',
+      )) {
+        if (
+          select.querySelector('option[value="low"]') ||
+          [...select.options].some((o) => o.value === "low")
+        )
+          select.value = "low";
+        select.closest("details").open = true;
+      }
+      return;
+    }
     if (act === "forget") {
       await post("forget", { id });
       await refresh();

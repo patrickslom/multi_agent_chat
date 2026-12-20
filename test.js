@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { engine, decide, parseScores } from "./rounds.js";
-import { run } from "./agents.js";
+import { agents, run } from "./agents.js";
+import { parseProfiles } from "./models.js";
 
 const input = {
   names: ["One", "Two", "Three"],
@@ -147,6 +148,7 @@ function fake(code, overrides = {}) {
   return run({
     spec: { cmd: [process.execPath, "-e", code] },
     name: "Mock",
+    prompt: "test",
     cwd: process.cwd(),
     signal: new AbortController().signal,
     update: () => {},
@@ -231,4 +233,152 @@ test("skipping one slow agent lets others finish", async () => {
   assert.equal(await settle(r), "Review");
   assert.equal(r.winner, "Two");
   assert.equal(r.calls[2].status, "Cancelled");
+});
+
+test("Antigravity receives file-only investigation instructions", async () => {
+  let instructions;
+  const app = engine({
+    save: () => {},
+    invoke: async ({ prompt }) => {
+      if (prompt.includes("anonymous")) return ratings(90);
+      instructions = prompt;
+      return "Plan";
+    },
+  });
+  await settle(app.start({ ...input, names: ["Antigravity"] }));
+  assert.match(instructions, /Never call run_command/);
+  assert.doesNotMatch(instructions, /cmd\.exe/);
+});
+
+test("read-only command failures alert once, log both attempts and preserve later blockers", async () => {
+  const messages = [];
+  const events = ["RUNNING", "ERROR", "RUNNING", "ERROR"].map((state) => ({
+    step_update: { tool_name: "run_command", state },
+  }));
+  events.push({
+    event: "result",
+    result: { status: "SUCCESS", response: "BLOCKED: Need the file" },
+  });
+  const code =
+    "for(const e of " +
+    JSON.stringify(events) +
+    ") console.log(JSON.stringify(e))";
+  await assert.rejects(
+    fake(code, {
+      name: "Antigravity",
+      update: (text, alert) => messages.push({ text, alert }),
+    }),
+    /Need the file/,
+  );
+  const warnings = messages.filter((m) => m.text.includes("Shell commands"));
+  assert.equal(warnings.length, 2);
+  assert.equal(warnings.filter((m) => m.alert).length, 1);
+  assert.equal(messages.at(-1).alert, true);
+  assert.match(messages.at(-1).text, /Need the file/);
+  const worker = [];
+  await assert.rejects(
+    fake(code, {
+      name: "Antigravity",
+      work: true,
+      update: (text, alert) => {
+        if (alert) worker.push(text);
+      },
+    }),
+    /Need the file/,
+  );
+  assert.equal(worker.filter((t) => t === "run_command ERROR").length, 2);
+});
+
+test("model IDs and effort are isolated per phase and validated", () => {
+  const profiles = parseProfiles({
+    Claude: { Confidence: { model: "haiku", effort: "low" } },
+  });
+  assert.deepEqual(profiles.Claude.Execution, { model: "", effort: "" });
+  assert.equal(profiles.Claude.Confidence.model, "haiku");
+  assert.throws(() =>
+    parseProfiles({ Claude: { Proposal: { model: "--bad" } } }),
+  );
+  assert.throws(() =>
+    parseProfiles({ Codex: { Execution: { effort: "bogus" } } }),
+  );
+  for (const adapter of Object.values(agents)) {
+    const { cmd } = adapter(false, "test", {
+      model: "example",
+      effort: "low",
+      phase: "Confidence",
+    });
+    assert.equal(cmd[cmd.indexOf("--model") + 1], "example");
+    assert.match(cmd.join(" "), /low/);
+    assert.doesNotMatch(cmd.join(" "), /dangerously/);
+  }
+});
+
+test("investigation can search while confidence and execution have separate tool policies", () => {
+  const cmd = (name, phase) =>
+    agents[name](phase === "Execution", "prompt", { phase }).cmd.join(" ");
+  assert.match(cmd("Codex", "Proposal"), /web_search="live"/);
+  assert.match(cmd("Claude", "Proposal"), /WebSearch/);
+  assert.match(cmd("Codex", "Confidence"), /web_search="disabled"/);
+  assert.doesNotMatch(cmd("Claude", "Confidence"), /WebSearch|Read,Glob/);
+  assert.match(cmd("Antigravity", "Confidence"), /read_url/);
+  assert.doesNotMatch(cmd("Antigravity", "Execution"), /read_url/);
+});
+
+test("reported models and search completion events reach activity", async () => {
+  const logs = [],
+    models = [];
+  const data = [
+    { type: "system", subtype: "init", model: "example-model" },
+    { step_update: { tool_name: "search_web", state: "ACTIVE" } },
+    {
+      step_update: {
+        tool_name: "search_web",
+        state: "DONE",
+        duration_seconds: 4.5,
+      },
+    },
+    { type: "result", result: "done" },
+  ];
+  const script =
+    "for(const e of " +
+    JSON.stringify(data) +
+    ")console.log(JSON.stringify(e))";
+  await fake(script, {
+    update: (m) => logs.push(m),
+    reportModel: (m) => models.push(m),
+  });
+  assert.deepEqual(models, ["example-model"]);
+  assert.ok(logs.includes("Searching the web"));
+  assert.match(logs.at(-1), /finished.*4.5s/);
+  await assert.rejects(
+    fake(script, { phase: "Confidence" }),
+    /Scoring requested a tool/,
+  );
+});
+
+test("models are recorded for each phase, and research guidance applies only to investigation", async () => {
+  const calls = [];
+  const app = engine({
+    save: () => {},
+    getProfile: (name, phase) => ({ model: phase + "-model" }),
+    invoke: async (o) => {
+      calls.push(o);
+      o.reportModel("actual-" + o.phase);
+      return o.phase === "Confidence" ? ratings(85) : "done";
+    },
+  });
+  const r = app.start({ ...input, names: ["One"] });
+  await settle(r);
+  app.action(r, { action: "approve", name: "One" });
+  await settle(r);
+  assert.match(calls[0].prompt, /Search the web only/);
+  assert.match(calls[1].prompt, /Do not investigate/);
+  assert.doesNotMatch(
+    calls[2].prompt,
+    /Do not investigate|Search the web only/,
+  );
+  for (const c of r.calls) {
+    assert.equal(c.model, "actual-" + c.phase);
+    assert.equal(c.profile.model, c.phase + "-model");
+  }
 });

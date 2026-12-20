@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { agents } from "./agents.js";
 import { engine } from "./rounds.js";
+import { catalog, discoverModels, parseProfiles } from "./models.js";
 
 const port = Number(process.env.PORT || 4173);
 const home = resolve(
@@ -74,6 +75,10 @@ const answer = (r, name) =>
   r.calls.find((a) => a.phase === "Proposal" && a.name === name)?.answer || "";
 const manager = engine({
   save,
+  getProfile: (name, phase) => ({
+    ...settings.profiles?.[name]?.[phase],
+    defaultModel: catalog[name]?.default,
+  }),
   remember: (r) => {
     settings.memory.unshift({
       id: randomUUID(),
@@ -144,6 +149,7 @@ const server = createServer(async (req, res) => {
     const signed = sessions.get(key) > Date.now();
     if (path === "/state") {
       if (!signed) return json({ setup: !account });
+      discoverModels(broadcast);
       const chat = url.searchParams.get("chat");
       const list = rounds.map(({ id, time, chat, message, status }) => ({
         id,
@@ -154,6 +160,8 @@ const server = createServer(async (req, res) => {
       }));
       return json({
         user: account.user,
+        catalog,
+        serverTime: Date.now(),
         settings,
         names,
         list,
@@ -235,6 +243,7 @@ const server = createServer(async (req, res) => {
         "Choose an agent and depth from 0 to 20",
       );
       Object.assign(settings, {
+        profiles: parseProfiles(b.profiles ?? settings.profiles),
         depth,
         enabled,
         preferences: field(b.preferences, 1500),

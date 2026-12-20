@@ -29,13 +29,25 @@ const restrictions = {
   },
 };
 export const agents = {
-  Codex: (work, prompt) => ({
+  Codex: (work, prompt, { phase, model, effort } = {}) => ({
     cmd: [
       ...locate("codex", "node_modules/@openai/codex/bin/codex.js"),
       "exec",
       "--ephemeral",
       "--skip-git-repo-check",
       "--json",
+      ...(model ? ["--model", model] : []),
+      ...(effort
+        ? ["-c", "model_reasoning_effort=" + JSON.stringify(effort)]
+        : []),
+      ...(work
+        ? []
+        : [
+            "-c",
+            phase === "Confidence"
+              ? 'web_search="disabled"'
+              : 'web_search="live"',
+          ]),
       ...(work
         ? ["--dangerously-bypass-approvals-and-sandbox"]
         : [
@@ -50,7 +62,7 @@ export const agents = {
     ],
     input: prompt,
   }),
-  Claude: (work, prompt) => ({
+  Claude: (work, prompt, { phase, model, effort } = {}) => ({
     cmd: [
       ...locate(
         "claude",
@@ -61,6 +73,8 @@ export const agents = {
       "--output-format",
       "stream-json",
       "--no-session-persistence",
+      ...(model ? ["--model", model] : []),
+      ...(effort ? ["--effort", effort] : []),
       ...(work
         ? ["--dangerously-skip-permissions"]
         : [
@@ -68,19 +82,25 @@ export const agents = {
             "--permission-mode",
             "dontAsk",
             "--tools",
-            "Read,Glob,Grep",
-            "--allowedTools",
-            "Read,Glob,Grep",
+            ...(phase === "Confidence"
+              ? [""]
+              : [
+                  "Read,Glob,Grep,WebSearch",
+                  "--allowedTools",
+                  "Read,Glob,Grep,WebSearch",
+                ]),
             "--setting-sources",
             "",
           ]),
     ],
     input: prompt,
   }),
-  Antigravity: (work, prompt) => ({
+  Antigravity: (work, prompt, { phase, model, effort } = {}) => ({
     cmd: [
       ...locate("agy"),
       "--no-server",
+      ...(model ? ["--model", model] : []),
+      ...(effort ? ["--effort", effort] : []),
       "--output-format",
       "stream-json",
       ...(work
@@ -90,7 +110,19 @@ export const agents = {
             "--mode",
             "plan",
             "--settings",
-            JSON.stringify(restrictions),
+            JSON.stringify(
+              phase === "Confidence"
+                ? {
+                    permissions: {
+                      deny: [
+                        ...restrictions.permissions.deny,
+                        "read_file(*)",
+                        "read_url(*)",
+                      ],
+                    },
+                  }
+                : restrictions,
+            ),
           ]),
       "-p",
       prompt,
@@ -169,6 +201,9 @@ const trouble =
 
 export function run({
   name,
+  phase,
+  profile,
+  reportModel = () => {},
   work = false,
   prompt,
   cwd,
@@ -185,7 +220,11 @@ export function run({
           "Prompt too long for Windows. Reduce history depth or shorten the request.",
         ),
       );
-    const child = launch(spec || agents[name](work, prompt), cwd);
+    const child = launch(
+      spec || agents[name](work, prompt, { ...profile, phase }),
+      cwd,
+    );
+    let commandWarningSent = false;
     let final = "",
       problem = "",
       last = "",
@@ -261,6 +300,44 @@ export function run({
       }
       heartbeat();
       const { item, step_update: s } = j;
+      const model =
+        j.message?.model || j.model || j.init?.model || j.result?.model;
+      if (
+        typeof model === "string" &&
+        model.length <= 120 &&
+        !model.startsWith("<")
+      )
+        reportModel(model);
+      if (
+        j.event === "init" ||
+        (j.type === "system" && j.subtype === "init") ||
+        j.type === "thread.started"
+      )
+        notify("CLI ready");
+      if (
+        j.type === "turn.started" ||
+        (s?.step_type === "user_input" && s.state === "DONE")
+      )
+        notify("Processing request");
+      if (
+        phase === "Confidence" &&
+        (s?.tool_name ||
+          j.message?.content?.some?.((p) =>
+            ["tool_use", "server_tool_use"].includes(p.type),
+          ) ||
+          [
+            "command_execution",
+            "web_search",
+            "mcp_tool_call",
+            "tool_call",
+            "file_change",
+          ].includes(item?.type))
+      ) {
+        fail(
+          "Scoring requested a tool. Only the supplied proposals and context are allowed.",
+        );
+        return;
+      }
       if (
         j.type === "error" ||
         j.type === "turn.failed" ||
@@ -286,22 +363,77 @@ export function run({
         if (item.phase !== "commentary") final = item.text;
       }
       if (j.type === "item.started")
-        notify(item?.tool || item?.type || "Working");
+        notify(
+          item?.type === "web_search"
+            ? "Searching the web"
+            : item?.type === "command_execution"
+              ? "Running a command"
+              : item?.tool || item?.type || "Working",
+        );
+      if (
+        j.type === "item.completed" &&
+        ["web_search", "command_execution"].includes(item?.type)
+      )
+        notify(
+          item.type === "web_search"
+            ? "Web search finished"
+            : "Command finished",
+        );
       if (item?.exit_code > 0) notify("Command exited " + item.exit_code, true);
       if (j.type === "assistant" && Array.isArray(j.message?.content)) {
         for (const part of j.message.content) {
-          if (part.type === "tool_use") notify("Using " + part.name);
+          if (part.type === "tool_use" || part.type === "server_tool_use")
+            notify(
+              part.name === "WebSearch"
+                ? "Searching the web"
+                : "Using " + part.name,
+            );
           if (part.type === "text")
             notify(part.text, part.text.startsWith("BLOCKED:"));
         }
       }
       if (j.message?.content?.some?.((v) => v.is_error))
         notify("Tool reported an error", true);
+      else if (
+        j.message?.content?.some?.(
+          (v) =>
+            v.type === "tool_result" || v.type === "web_search_tool_result",
+        )
+      )
+        notify("Tool finished");
       if (s) {
-        if (/error|fail|wait.*permission/i.test(s.state))
+        if (
+          name === "Antigravity" &&
+          !work &&
+          s.tool_name === "run_command" &&
+          /error|fail/i.test(s.state)
+        ) {
+          notify(
+            "Shell commands are disabled in read-only mode. Antigravity can still use file tools.",
+            !commandWarningSent,
+          );
+          commandWarningSent = true;
+        } else if (/error|fail|wait.*permission/i.test(s.state))
           notify(s.tool_name + " " + s.state, true);
-        else if (s.tool_name) notify("Using " + s.tool_name);
-        else if (s.text_delta) notify("Writing response");
+        else if (s.tool_name) {
+          const action =
+            {
+              search_web: "Searching the web",
+              read_file: "Reading a file",
+              list_dir: "Listing files",
+              grep_search: "Searching files",
+              run_command: "Running a command",
+            }[s.tool_name] || "Using " + s.tool_name;
+          notify(
+            s.state === "DONE"
+              ? action +
+                  " · finished" +
+                  (Number.isFinite(s.duration_seconds)
+                    ? " (" + s.duration_seconds.toFixed(1) + "s)"
+                    : "")
+              : action,
+          );
+        } else if (s.text_delta) notify("Writing response");
       }
       if (j.type === "result") final = j.result || "";
       if (j.event === "result") {

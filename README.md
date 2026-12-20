@@ -19,9 +19,17 @@ Use a trusted, disposable OS account or VM. Keep the server on loopback. Anyone 
 
 1. Pick a working directory below the message box. The default is the server's launch directory. Use Settings to select participants, set prior round depth and write preferences.
 2. Submit a message. Read-only subprocesses investigate in parallel. Each responding agent estimates the chance of success of every proposal, including its own, from 0 to 100. The highest equally weighted average wins. Only complete evaluations count. Ties or no valid scores leave the choice to you. These estimates are subjective, not measured success rates.
-3. Compare responses side by side. Expand Confidence breakdown for individual scores and reasons, or Agent activity for logs. Choosing an alternative saves your choice without running anything. You can reject, revise or approve.
+3. Compare responses side by side. Expand Confidence breakdown for individual scores and reasons. Open Investigation or Scoring in each column for timestamps, models, durations and tool activity. Choosing an alternative saves your choice without running anything. You can reject, revise or approve.
 4. Green Light shows the workspace and proposal before approval. The selected CLI starts in a separate process with the host account's write and terminal permissions. It can act outside the working directory. There is no app-level sandbox for workers. Review the target and proposal carefully. Cancellation cannot undo completed actions.
 5. Start another conversation at any time. History remains available. Prior context is limited to the same chat and workspace, with bounded excerpts and a prompt size cap. Preferences and up to ten recent overrides carry across chats and workspaces and go to the enabled providers. Forgetting an override stops its future use as decision memory. The historic decision remains.
+
+## Research and models
+
+Investigation starts with the supplied context, existing knowledge and relevant local files. Agents are instructed to search the web only when explicitly requested or needed for accuracy. This is guidance. A provider can still initiate a search. Scoring uses the supplied material only. A detected scoring tool call invalidates that evaluation. Approved execution keeps its normal tools.
+
+Settings supports separate model IDs and effort levels for investigation, scoring and execution. Blank fields keep CLI defaults. Try low effort for scoring first. A model may reject unsupported options. Settings apply when each new phase starts.
+
+Names without a qualifier are reported by the CLI. A default label indicates the local CLI catalog or settings. A requested label indicates an explicit override that the stream did not confirm. Historical rounds without model data remain unlabeled by model. Model discovery reads the local Codex catalog and Antigravity model list and uses common Claude aliases. Suggestions depend on CLI versions and account access.
 
 ## Blockers and recovery
 
