@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Roundtable</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/ui.js"></script>
+  </head>
+  <body>
+    <main id="auth" hidden>
+      <section class="panel">
+        <div class="brand"><i class="mark"></i> Roundtable</div>
+        <div class="intro">
+          <div class="orbit"><i></i><i></i><i></i></div>
+          <h1>Three perspectives.<br />One conversation.</h1>
+          <p>Codex, Claude and Antigravity</p>
+        </div>
+        <small>LOCAL WORKSPACE</small>
+      </section>
+      <form id="login">
+        <small>ROUNDTABLE</small>
+        <h2 id="heading"></h2>
+        <p id="subtitle"></p>
+        <label
+          >Username<input
+            name="user"
+            autocomplete="username"
+            required
+            maxlength="80"
+        /></label>
+        <label
+          >Password<input
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            minlength="10"
+            required
+            placeholder="At least 10 characters"
+        /></label>
+        <button class="primary"></button>
+      </form>
+    </main>
+    <main id="app" hidden>
+      <aside>
+        <div class="brand"><i class="mark"></i>Roundtable</div>
+        <button data-act="new" class="new">＋ &nbsp; New conversation</button>
+        <small>HISTORY</small>
+        <nav></nav>
+        <button data-act="settings">⚙ &nbsp; Settings</button>
+        <button data-act="logout" id="logout"></button>
+      </aside>
+      <section class="workspace">
+        <header>
+          <button data-act="menu" class="mobile" aria-label="Toggle navigation">
+            ☰</button
+          ><b id="title"></b><span id="live"></span
+          ><button data-act="new" class="mobile">＋</button>
+        </header>
+        <div id="alerts" role="alert"></div>
+        <div id="scroll"><div id="feed"></div></div>
+        <footer>
+          <form id="compose">
+            <textarea
+              maxlength="6000"
+              required
+              placeholder="Ask the agents…"
+              aria-label="Message"
+            ></textarea>
+            <div class="row">
+              <button type="button" data-act="folder" id="folder"></button>
+              <button type="submit" class="primary" aria-label="Send">
+                Send ↑
+              </button>
+            </div>
+          </form>
+          <small id="agents"></small>
+        </footer>
+      </section>
+    </main>
+    <dialog><form id="modal"></form></dialog>
+    <div id="toast" role="alert" hidden></div>
+  </body>
+</html>

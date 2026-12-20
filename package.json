@@ -1,0 +1,12 @@
+{
+  "name": "roundtable",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test.js"
+  },
+  "dependencies": {
+    "node": "^24.24.0"
+  }
+}

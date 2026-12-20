@@ -1,0 +1,38 @@
+# Dependencies and runtime data
+node_modules/
+.roundtable/
+*.sqlite*
+*.db
+*.db-*
+*.log
+coverage/
+dist/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
+credentials*.json
+.auth/
+.codex/
+.claude/
+.gemini/
+
+# Local experiments, source notes and private attachments
+/images/
+/sample-round.json
+/validate.mjs
+/AGENT_CLI_SANITY_CHECK.md
+/SANITY_CHECK_RESPONSE.md
+/MULTI_AGENT_CHAT.md
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
