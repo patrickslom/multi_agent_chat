@@ -14,7 +14,15 @@ import {
 } from "node:fs";
 import { agents } from "./agents.js";
 import { engine } from "./rounds.js";
-import { catalog, discoverModels, parseProfiles } from "./models.js";
+import { catalog, discoverModels } from "./models.js";
+import {
+  defaults,
+  normalize,
+  validateList,
+  probe,
+  fingerprint,
+  executionAgent,
+} from "./registry.js";
 
 const port = Number(process.env.PORT || 4173);
 const home = resolve(
@@ -41,9 +49,17 @@ const settings = data.get("settings") || {
   preferences: "",
   memory: [],
 };
+settings.agents ??= defaults(settings);
+settings.revision ??= 0;
+const verified = new Set();
 const rounds = [...data.values()]
   .filter((r) => r.chat)
   .sort((a, b) => a.time - b.time);
+for (const r of rounds)
+  if (!r.participants) {
+    r.participants = defaults(settings).filter((a) => r.names.includes(a.name));
+    store(r.id, r);
+  }
 const sessions = new Map(),
   streams = new Map();
 function broadcast(alert) {
@@ -75,10 +91,6 @@ const answer = (r, name) =>
   r.calls.find((a) => a.phase === "Proposal" && a.name === name)?.answer || "";
 const manager = engine({
   save,
-  getProfile: (name, phase) => ({
-    ...settings.profiles?.[name]?.[phase],
-    defaultModel: catalog[name]?.default,
-  }),
   remember: (r) => {
     settings.memory.unshift({
       id: randomUUID(),
@@ -163,12 +175,12 @@ const server = createServer(async (req, res) => {
         catalog,
         serverTime: Date.now(),
         settings,
-        names,
+        presets: defaults(),
         list,
         cwd: process.cwd(),
         rounds: rounds
           .filter((r) => r.chat === chat)
-          .map(({ preferences, history, ...r }) => r),
+          .map(({ preferences, history, participants, ...r }) => r),
       });
     }
     if (path === "/events" && signed) {
@@ -190,7 +202,7 @@ const server = createServer(async (req, res) => {
       len = 0;
     for await (const c of req) {
       len += c.length;
-      check(len <= 64000);
+      check(len <= 512000);
       chunks.push(c);
     }
     const b = JSON.parse(Buffer.concat(chunks).toString());
@@ -235,15 +247,30 @@ const server = createServer(async (req, res) => {
         "Set-Cookie",
         "rt=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
       );
+    } else if (path === "/test-agent") {
+      const config = normalize(b.agent);
+      const controller = new AbortController();
+      res.on("close", () => controller.abort());
+      await probe(
+        config,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(150000)]),
+      );
+      verified.add(fingerprint(config));
     } else if (path === "/settings") {
       const depth = Number(b.depth);
-      const enabled = names.filter((n) => b.enabled.includes(n));
+      check(
+        settings.revision === b.revision,
+        "Settings changed. Reopen Settings and try again.",
+      );
+      const list = validateList(b.agents, settings.agents, verified);
+      const enabled = list.filter((a) => a.enabled).map((a) => a.name);
       check(
         enabled.length && Number.isInteger(depth) && depth >= 0 && depth <= 20,
         "Choose an agent and depth from 0 to 20",
       );
       Object.assign(settings, {
-        profiles: parseProfiles(b.profiles ?? settings.profiles),
+        agents: list,
+        revision: settings.revision + 1,
         depth,
         enabled,
         preferences: field(b.preferences, 1500),
@@ -292,11 +319,22 @@ const server = createServer(async (req, res) => {
         history,
         preferences,
         names: settings.enabled,
+        participants: settings.agents
+          .filter((a) => a.enabled)
+          .map((a) => ({
+            ...a,
+            defaultModel: a.path ? undefined : catalog[a.provider]?.default,
+          })),
       });
     } else if (path === "/action") {
       const r = rounds.find((r) => r.id === b.id);
       check(r, "Unknown round");
       if (["approve", "retry"].includes(b.action)) {
+        executionAgent(
+          r,
+          settings.agents,
+          b.action === "retry" ? r.selected : b.name,
+        );
         check(realpathSync(r.cwd) === r.cwd, "Workspace changed");
         accessSync(r.cwd, constants.W_OK | constants.X_OK);
       }

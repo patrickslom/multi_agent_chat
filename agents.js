@@ -161,9 +161,44 @@ function clean(text) {
     .replace(/(?:Bearer\s+|sk-|ghp_|eyJ)[\w.+/-]{15,}/gi, "[redacted]")
     .slice(0, 450);
 }
-export async function checkLogin(name, cwd, signal) {
+function executable(config, cmd) {
+  if (!config?.path) return cmd;
+  return [config.path, ...cmd.slice(cmd[1]?.endsWith("codex.js") ? 2 : 1)];
+}
+export function command(config, phase, prompt, profile) {
+  const { provider, args, path } = config;
+  const extra = args[phase].map((v) =>
+    v
+      .replaceAll("{model}", () => profile?.model || "")
+      .replaceAll("{effort}", () => profile?.effort || ""),
+  );
+  if (provider === "Custom") {
+    const positional = args[phase].includes("{prompt}");
+    return {
+      cmd: [
+        path,
+        ...extra.map((s, i) => (args[phase][i] === "{prompt}" ? prompt : s)),
+      ],
+      input: positional ? undefined : prompt,
+    };
+  }
+  const spec = agents[provider](phase === "Execution", prompt, {
+    phase,
+    ...profile,
+  });
+  spec.cmd = executable(config, spec.cmd);
+  const insert =
+    provider === "Codex"
+      ? spec.cmd.length - 1
+      : provider === "Antigravity"
+        ? spec.cmd.length - 2
+        : 2;
+  spec.cmd.splice(insert, 0, ...extra);
+  return spec;
+}
+export async function checkLogin(name, cwd, signal, config) {
   if (!["Codex", "Claude"].includes(name)) return;
-  const { cmd } = agents[name](false, "");
+  const cmd = executable(config, agents[name](false, "").cmd);
   const args =
     name === "Claude"
       ? [cmd[0], "auth", "status", "--json"]
@@ -201,6 +236,7 @@ const trouble =
 
 export function run({
   name,
+  config,
   phase,
   profile,
   reportModel = () => {},
@@ -221,9 +257,14 @@ export function run({
         ),
       );
     const child = launch(
-      spec || agents[name](work, prompt, { ...profile, phase }),
+      spec ||
+        (config
+          ? command(config, phase, prompt, profile)
+          : agents[name](work, prompt, { ...profile, phase })),
       cwd,
     );
+    const format = config?.provider === "Custom" ? config.format : "native";
+    const output = [];
     let commandWarningSent = false;
     let final = "",
       problem = "",
@@ -291,6 +332,12 @@ export function run({
     });
     createInterface({ input: child.stdout }).on("line", (line) => {
       if (finished) return;
+      if (format !== "native") {
+        heartbeat();
+        output.push(line);
+        if (format === "text") notify("Receiving response");
+        return;
+      }
       let j;
       try {
         j = JSON.parse(line);
@@ -445,6 +492,24 @@ export function run({
     });
     child.once("close", (code) => {
       if (finished) return;
+      if (format !== "native" && code === 0) {
+        final = output.join("\n");
+        if (format === "json") {
+          try {
+            const obj = JSON.parse(final);
+            if (obj.error || obj.is_error)
+              return finish("Custom CLI reported an error");
+            final = obj.response ?? obj.result ?? obj.text;
+            if (typeof final !== "string") throw Error();
+            if (typeof obj.model === "string")
+              reportModel(obj.model.slice(0, 120));
+          } catch {
+            return finish(
+              "Expected JSON with a response, result or text string",
+            );
+          }
+        }
+      }
       if (
         problem ||
         code !== 0 ||

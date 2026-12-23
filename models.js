@@ -10,14 +10,15 @@ const efforts = {
   Codex: common,
   Claude: common,
   Antigravity: ["none", ...common],
+  Custom: common,
 };
 const phases = ["Proposal", "Confidence", "Execution"];
 const valid = (model) =>
   typeof model === "string" &&
   /^[A-Za-z0-9][A-Za-z0-9_.:/+() -]{0,99}$/.test(model);
-export function parseProfiles(input) {
+export function parseProfiles(input, names = Object.keys(agents)) {
   const profiles = {};
-  for (const name of Object.keys(agents)) {
+  for (const name of names) {
     profiles[name] = {};
     for (const phase of phases) {
       const { model = "", effort = "" } = input?.[name]?.[phase] ?? {};

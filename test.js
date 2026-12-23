@@ -382,3 +382,126 @@ test("models are recorded for each phase, and research guidance applies only to 
     assert.equal(c.profile.model, c.phase + "-model");
   }
 });
+
+import {
+  defaults,
+  executionAgent,
+  fingerprint,
+  normalize,
+  probe,
+  validateList,
+} from "./registry.js";
+import { command } from "./agents.js";
+import { randomUUID } from "node:crypto";
+
+function custom() {
+  return normalize({
+    name: "Local",
+    provider: "Custom",
+    path: process.execPath,
+    format: "text",
+    id: randomUUID(),
+    enabled: true,
+  });
+}
+
+test("migrate old enabled flags and profiles, preserve names across duplicate or removal", () => {
+  const presets = defaults({
+    enabled: ["Claude"],
+    profiles: { Claude: { Proposal: { model: "opus" } } },
+  });
+  const claude = presets[1];
+  assert.deepEqual(
+    presets.map((p) => p.enabled),
+    [false, true, false],
+  );
+  assert.equal(claude.profiles.Proposal.model, "opus");
+  const other = { ...claude, id: randomUUID(), name: "Claude twin" };
+  const round = { participants: [claude, other] };
+  assert.equal(
+    executionAgent(round, [other, { ...claude, name: "Renamed" }], "Claude").id,
+    claude.id,
+  );
+  assert.throws(
+    () => executionAgent(round, [{ ...other, name: "Claude" }], "Claude"),
+    /removed/,
+  );
+  assert.throws(
+    () => executionAgent(round, [{ ...other, path: "new" }], other.name),
+    /changed/,
+  );
+});
+
+test("only compatible custom configurations can join, and duplicate names are rejected", () => {
+  const a = custom(),
+    keys = new Set();
+  assert.throws(() => validateList([a], [], keys), /Test Local/);
+  keys.add(fingerprint(a));
+  const stored = validateList([a], [], keys);
+  assert.ok(stored[0].verified);
+  assert.throws(
+    () => validateList([a, { ...a, id: randomUUID() }], [], keys),
+    /unique/,
+  );
+  a.args.Execution = ["--run"];
+  assert.ok(validateList([a], stored, new Set())[0].verified);
+  a.args.Confidence = ["--new"];
+  assert.throws(() => validateList([a], stored, keys), /Test Local/);
+  assert.throws(() => normalize({ ...a, name: "a/b" }));
+  assert.throws(() =>
+    normalize({ ...defaults()[0], args: { Proposal: ["--sandbox"] } }),
+  );
+});
+
+test("custom commands preserve literal prompts and resolve model and effort by phase", () => {
+  const a = custom();
+  const text = 'two words & "quotes" $HOME';
+  a.args.Proposal = ["--model={model}", "{effort}", "{prompt}"];
+  const spec = command(a, "Proposal", text, { model: "alpha", effort: "low" });
+  assert.deepEqual(spec.cmd, [process.execPath, "--model=alpha", "low", text]);
+  assert.equal(spec.input, undefined);
+  assert.equal(command(a, "Execution", text, {}).input, text);
+  const preset = { ...defaults()[1], path: process.execPath };
+  preset.args.Proposal = ["--verbose"];
+  assert.equal(
+    command(preset, "Proposal", "test", {}).cmd[0],
+    process.execPath,
+  );
+});
+
+test("custom connection test reads a random fixture and validates scores without execution", async () => {
+  const a = custom();
+  a.args.Proposal = [
+    "-e",
+    "console.log(require('fs').readFileSync('sample.txt','utf8'))",
+  ];
+  a.args.Confidence = [
+    "-e",
+    "console.log(" + JSON.stringify(ratings(100, 0)) + ")",
+  ];
+  a.args.Execution = ["-e", "process.exit(1)"];
+  await probe(a, AbortSignal.timeout(10000));
+  a.args.Confidence = ["-e", "console.log('bad scores')"];
+  await assert.rejects(probe(a, AbortSignal.timeout(10000)), /confidence/);
+});
+
+test("custom JSON output and invalid envelopes", async () => {
+  const config = { ...custom(), format: "json" };
+  const ask = () =>
+    run({
+      name: "Custom",
+      config,
+      phase: "Proposal",
+      cwd: process.cwd(),
+      signal: AbortSignal.timeout(5000),
+      update: () => {},
+      prompt: "test",
+    });
+  config.args.Proposal = [
+    "-e",
+    "console.log(JSON.stringify({response:'good'}))",
+  ];
+  assert.equal(await ask(), "good");
+  config.args.Proposal = ["-e", "console.log('not JSON')"];
+  await assert.rejects(ask(), /Expected JSON/);
+});
