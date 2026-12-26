@@ -121,7 +121,12 @@ export const agents = {
                       ],
                     },
                   }
-                : restrictions,
+                : {
+                    permissions: {
+                      ...restrictions.permissions,
+                      allow: ["read_file(./**)"],
+                    },
+                  },
             ),
           ]),
       "-p",
