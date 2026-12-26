@@ -68,7 +68,11 @@ export function engine({
     const key = r.id + "/" + name;
     const signal = AbortSignal.any([parent, controller.signal]);
     active.set(key, controller);
-    const profile = getProfile(name, phase);
+    const config = r.participants?.find((p) => p.name === name);
+    const provider = config?.provider ?? name;
+    const profile = config
+      ? { ...config.profiles[phase], defaultModel: config.defaultModel }
+      : getProfile(name, phase);
     const a = {
       name,
       phase,
@@ -87,9 +91,10 @@ export function engine({
       for (let i = 0; i < 2; i++) {
         try {
           if (invoke === run && phase !== "Confidence")
-            await checkLogin(name, r.cwd, signal);
+            await checkLogin(provider, r.cwd, signal, config);
           a.answer = await invoke({
-            name,
+            name: provider,
+            config,
             phase,
             profile,
             reportModel(model) {
@@ -140,7 +145,15 @@ export function engine({
     save(r);
     return a;
   }
-  function start({ chat, message, cwd, history, preferences, names }) {
+  function start({
+    chat,
+    message,
+    cwd,
+    history,
+    preferences,
+    names,
+    participants,
+  }) {
     const r = {
       id: id(),
       time: Date.now(),
@@ -150,6 +163,7 @@ export function engine({
       status: "Investigating",
       calls: [],
       names,
+      participants,
       history,
       preferences,
     };
@@ -167,10 +181,12 @@ export function engine({
       const results = await Promise.all(
         names.map((n) => {
           let prompt = proposal;
-          if (n === "Antigravity")
+          const provider =
+            participants?.find((p) => p.name === n)?.provider ?? n;
+          if (provider === "Antigravity")
             prompt +=
               " Shell commands are disabled. Never call run_command. Use built-in read-only file search, directory listing and file viewing tools when needed. If essential information is inaccessible, start with BLOCKED: and explain what is missing. Do not retry denied tools.";
-          if (n === "Codex" && process.platform === "win32")
+          if (provider === "Codex" && process.platform === "win32")
             prompt +=
               " On Windows if PowerShell reads fail, use cmd.exe /d /c type for simple file reads.";
           return ask(r, n, "Proposal", prompt, signal);

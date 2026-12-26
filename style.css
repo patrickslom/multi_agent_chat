@@ -658,3 +658,110 @@ dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+dialog:has(#agent-list) {
+  width: min(620px, 96%);
+  scroll-padding: 16px;
+}
+.agent-editor {
+  margin: 8px 0;
+}
+.agent-editor summary small {
+  float: right;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.agent-editor label {
+  margin: 10px 0;
+}
+.agent-editor fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 116px;
+  gap: 0 12px;
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 15px 0 0;
+  padding: 4px 0;
+  min-width: 0;
+}
+.agent-editor legend {
+  font-weight: 650;
+  padding-right: 8px;
+}
+.agent-editor .arguments {
+  grid-column: 1/-1;
+}
+.agent-editor .arguments input {
+  font-family: monospace;
+}
+#modal select {
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #ccd4cd;
+  border-radius: 10px;
+  padding: 10px;
+  max-width: 100%;
+}
+.agent-editor select {
+  display: block;
+  width: 100%;
+  margin-top: 7px;
+}
+.agent-editor input:not([type="checkbox"]),
+.agent-editor select {
+  height: 43px;
+}
+.agent-editor p,
+.agent-editor label,
+.agent-editor output {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.agent-editor output {
+  display: block;
+  color: var(--green);
+  margin-top: 10px;
+}
+.agent-editor .actions {
+  gap: 3px;
+  justify-content: flex-start;
+}
+.agent-editor .actions button {
+  font-size: 13px;
+  padding: 8px;
+}
+.test {
+  background: #e3f1e9;
+}
+#agent-list + .row {
+  margin: 12px 0;
+}
+#agent-list + .row select {
+  flex: 1;
+}
+@media (min-width: 961px) {
+  .plans {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .plans.count-1 {
+    grid-template-columns: 1fr;
+  }
+  .plans.count-2,
+  .plans.count-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 480px) {
+  .agent-editor fieldset {
+    grid-template-columns: 1fr;
+  }
+  .agent-editor summary small {
+    display: block;
+    float: none;
+  }
+  dialog:has(#agent-list) {
+    padding: 16px;
+  }
+}
