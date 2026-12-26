@@ -321,6 +321,15 @@ test("investigation can search while confidence and execution have separate tool
   assert.match(cmd("Codex", "Confidence"), /web_search="disabled"/);
   assert.doesNotMatch(cmd("Claude", "Confidence"), /WebSearch|Read,Glob/);
   assert.match(cmd("Antigravity", "Confidence"), /read_url/);
+  const settings = (phase) => {
+    const args = agents.Antigravity(false, "prompt", { phase }).cmd;
+    return JSON.parse(args[args.indexOf("--settings") + 1]).permissions;
+  };
+  assert.deepEqual(settings("Proposal").allow, ["read_file(./**)"]);
+  assert.ok(settings("Proposal").deny.includes("command(*)"));
+  assert.ok(settings("Proposal").deny.includes("write_file(*)"));
+  assert.equal(settings("Confidence").allow, undefined);
+  assert.ok(settings("Confidence").deny.includes("read_file(*)"));
   assert.doesNotMatch(cmd("Antigravity", "Execution"), /read_url/);
 });
 
